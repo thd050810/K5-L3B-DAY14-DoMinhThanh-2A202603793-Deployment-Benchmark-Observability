@@ -1,7 +1,5 @@
 # Day 14 Lab - Mission Answers
 
-> Mục nào ghi **⏳ CHƯA CHẠY** là chưa có log thật, sẽ điền sau khi chạy.
-
 ## Part 1: Localhost vs Production
 
 ### Exercise 1.1: Anti-patterns found
@@ -16,7 +14,12 @@ Trong `01-localhost-vs-production/develop/app.py`:
 8. **Không xử lý shutdown (SIGTERM):** tắt đột ngột, request đang chạy bị cắt.
 
 ### Exercise 1.2: Chạy basic version
-⏳ CHƯA CHẠY. Dán output của `curl .../ask` vào đây.
+Chạy bản develop trên cổng local 18751 và gọi `POST /ask?question=docker`.
+
+```text
+200 OK
+{"answer":"Container là cách đóng gói app để chạy ở mọi nơi. Build once, run anywhere!"}
+```
 
 ### Exercise 1.3: Comparison table
 | Feature | Basic | Advanced | Tại sao quan trọng? |
@@ -27,6 +30,8 @@ Trong `01-localhost-vs-production/develop/app.py`:
 | Shutdown | Đột ngột | `lifespan` đặt `is_ready=False` khi tắt và có handler SIGTERM | Request đang xử lý được hoàn thành, không mất dữ liệu |
 | Host/Port | `localhost:8000` cứng | `0.0.0.0` và `PORT` từ env | Chạy được trong container và trên cloud |
 | Reload | Luôn bật | Chỉ bật khi `DEBUG=true` | Tránh tốn tài nguyên và hành vi lạ ở production |
+
+Ví dụ, bản develop gán API key thẳng trong [app.py, dòng 17](01-localhost-vs-production/develop/app.py#L17). Bản production đọc `OPENAI_API_KEY` từ môi trường trong [config.py, dòng 27](01-localhost-vs-production/production/config.py#L27).
 
 ## Part 2: Docker
 
@@ -55,7 +60,13 @@ Lỗi gặp phải và cách xử lý:
 
 **Image size:** `my-agent:develop` = **1.17 GB**.
 
-Test `/ask` trong container: ⏳ CHƯA CHẠY (chưa có log).
+Chạy image `my-agent:develop` với port mapping `127.0.0.1:18002:8000`. Gửi JSON body nhận 422 vì bản develop đọc `question` từ query string.
+
+```text
+curl -si -X POST 'http://127.0.0.1:18002/ask?question=What%20is%20Docker%3F'
+HTTP/1.1 200 OK
+{"answer":"Container là cách đóng gói app để chạy ở mọi nơi. Build once, run anywhere!"}
+```
 
 ### Exercise 2.3: Multi-stage build
 - **Stage 1 (builder):** dùng `python:3.11-slim`, cài `gcc` và `libpq-dev`, rồi `pip install --user` vào `/root/.local`. Stage này không được deploy.
@@ -112,17 +123,42 @@ Lỗi gặp phải:
    **Nguyên nhân:** Docker Hub giới hạn số lần pull ẩn danh.
    **Cách xử lý:** `docker login` rồi chạy lại.
 
-Kết quả `docker compose up`, `curl http://localhost/health` và `/ask`: ⏳ CHƯA CHẠY THÀNH CÔNG (bị dừng ở lỗi rate limit).
+Chạy lại Compose bằng image `my-agent:advanced` có sẵn và chuyển cổng Nginx sang 18024. Bốn service lên, Redis và Qdrant báo healthy.
+
+```text
+GET http://127.0.0.1:18024/health → 200
+{"status":"ok","uptime_seconds":1.9,"version":"2.0.0","timestamp":"2026-11-26T16:18:24.858998"}
+POST http://127.0.0.1:18024/ask {"question":"Explain microservices"} → 200
+{"answer":"Tôi là AI agent được deploy lên cloud. Câu hỏi của bạn đã được nhận."}
+```
 
 ## Part 3: Cloud Deployment
 
 ### Exercise 3.1: Railway deployment
-⏳ CHƯA CHẠY
-- URL:
-- Screenshot:
+Agent Part 6 được deploy lên Railway từ thư mục `06-lab-complete/`. Agent và Redis đang chạy trong cùng project. Bốn bài kiểm tra CP6 trả **200 / 200 / 401 / 200**.
 
-### Exercise 3.2: Render deployment
-⏳ CHƯA CHẠY
+- [URL public](https://k5-l3b-day14-dominhthanh-2a202603793-deployment-production.up.railway.app)
+- [Cấu hình và lệnh test](DEPLOYMENT.md)
+- [Dashboard Railway](screenshots/dashboard.png), [service đang chạy](screenshots/running.png), [kết quả test](screenshots/test.png)
+
+### Exercise 3.2: So sánh cấu hình Render và Railway
+
+**So sánh `railway.toml` với `render.yaml`** (`03-cloud-deployment/`):
+
+| Điểm | `railway.toml` | `render.yaml` | Vì sao khác |
+|---|---|---|---|
+| Phạm vi | Chỉ cấu hình build và deploy của 1 service | Blueprint khai báo cả hạ tầng: web service và Redis | Railway thêm Redis qua dashboard/CLI; Render đọc toàn bộ từ file |
+| Build | `builder = "NIXPACKS"`, tự dò ngôn ngữ | `runtime: python` và `buildCommand` ghi rõ | Railway tự suy ra lệnh build |
+| Health check | `healthcheckPath`, `healthcheckTimeout = 30` | `healthCheckPath` | Cùng mục đích, Railway cho đặt thêm timeout trong file |
+| Restart | `ON_FAILURE`, tối đa 3 lần | Không khai báo | Render tự quản lý restart |
+| Biến môi trường | Đặt ngoài file (`railway variables set`) | Khai báo `envVars`; `sync: false` nhập tay, `generateValue: true` tự sinh | Cả hai đều không ghi secret vào git |
+| Region, plan, auto deploy | Chọn trên dashboard | `region: singapore`, `plan: free`, `autoDeploy: true` | Render theo hướng Infrastructure as Code đầy đủ hơn |
+
+### Exercise 3.3: Cloud Run CI/CD (đọc file, không deploy)
+- `cloudbuild.yaml` gồm 4 bước nối tiếp bằng `waitFor`: **test** (`pytest`) → **build** image Docker (tag `$COMMIT_SHA` và `latest`, dùng `latest` làm cache) → **push** lên Container Registry → **deploy** lên Cloud Run `asia-southeast1`.
+- Bước nào fail thì các bước sau không chạy, nên test hỏng sẽ không được deploy.
+- Bước deploy đặt min 1 / max 10 instance, 512Mi, 1 CPU, timeout 60s và lấy secret từ Secret Manager.
+- `service.yaml` mô tả cùng service theo kiểu khai báo: scaling, `containerConcurrency: 80`, resource, secret, `livenessProbe` `/health` và `startupProbe` `/ready`.
 
 ## Part 4: API Security
 
@@ -144,7 +180,16 @@ Kết quả `docker compose up`, `curl http://localhost/health` và `/ask`: ⏳ 
   - Key được in ra log lúc start.
   - So sánh bằng `!=` thay vì `secrets.compare_digest`.
 
-Test output (401/403/200): ⏳ CHƯA CHẠY
+Kết quả `curl -i` với `POST /ask` trên bản develop ở cổng 18752 và body `{"question":"docker"}`:
+
+```text
+HTTP/1.1 401 Unauthorized
+{"detail":"Missing API key. Include header: X-API-Key: <your-key>"}
+HTTP/1.1 403 Forbidden
+{"detail":"Invalid API key."}
+HTTP/1.1 200 OK
+{"question":"docker","answer":"Container là cách đóng gói app để chạy ở mọi nơi. Build once, run anywhere!"}
+```
 
 ### Exercise 4.2: JWT authentication (`04-api-gateway/production`)
 - **JWT flow:**
@@ -168,7 +213,14 @@ Test output (401/403/200): ⏳ CHƯA CHẠY
     -H "Content-Type: application/json" \
     -d '{"username": "student", "password": "demo123"}'
   ```
-- Token nhận được và output `/ask` với Bearer token: ⏳ CHƯA CHẠY
+- Kết quả trên cổng 18753 (token đã được che):
+
+  ```text
+  POST /ask không có Authorization → 401 Authentication required
+  POST /auth/token → 200 {"access_token":"<đã che>","token_type":"bearer","expires_in_minutes":60}
+  POST /ask với Bearer token → 200
+  {"question":"docker","answer":"Container là cách đóng gói app để chạy ở mọi nơi. Build once, run anywhere!","usage":{"requests_remaining":9,"budget_remaining_usd":0.000018}}
+  ```
 
 ### Exercise 4.3: Rate limiting (`rate_limiter.py`)
 - **Algorithm:** Sliding Window (log). Mỗi user có một `deque` chứa timestamp. Mỗi lần check, các timestamp cũ hơn `window_seconds` bị bỏ đi, sau đó đếm số còn lại.
@@ -179,7 +231,23 @@ Test output (401/403/200): ⏳ CHƯA CHẠY
   - Muốn bypass hẳn thì bỏ qua `limiter.check()` khi role là admin.
 - **Hạn chế:** bộ đếm nằm in-memory, nên mỗi instance đếm riêng và bộ đếm mất khi restart. Production cần dùng Redis.
 
-Output khi gọi 20 lần liên tục: ⏳ CHƯA CHẠY
+Kết quả 20 lần liên tục với cùng Bearer token, tính từ request đầu tiên:
+
+```text
+200 200 200 200 200 200 200 200 200 200
+429 429 429 429 429 429 429 429 429 429
+```
+
+Trích `curl -i` ở request thứ 11:
+
+```text
+HTTP/1.1 429 Too Many Requests
+x-ratelimit-limit: 10
+x-ratelimit-remaining: 0
+retry-after: 59
+
+{"detail":{"error":"Rate limit exceeded","limit":10,"window_seconds":60,"retry_after_seconds":59}}
+```
 
 ### Exercise 4.4: Cost guard implementation
 Bản có sẵn trong `04-api-gateway/production/cost_guard.py`:
@@ -192,10 +260,10 @@ Bản có sẵn trong `04-api-gateway/production/cost_guard.py`:
 Approach cho yêu cầu **$10/tháng, lưu trong Redis**:
 - **Key:** `budget:{user_id}:{YYYY-MM}`. Tháng mới thì key mới, nên budget tự reset đầu tháng.
 - **Kiểm tra:** đọc giá trị hiện tại. Nếu `current + estimated_cost > 10` thì trả `False` (chặn request).
-- **Ghi nhận:** nếu còn budget thì `INCRBYFLOAT` thêm chi phí, rồi `EXPIRE` 32 ngày để Redis tự dọn key cũ.
+- **Ghi nhận:** nếu còn budget thì `INCRBYFLOAT` thêm chi phí, rồi `EXPIRE` 32 ngày để Redis tự dọn key cũ. Kiểm tra và trừ ngân sách trong một thao tác nguyên tử của Redis để hai request đồng thời cùng user không vượt giới hạn.
 - **Lý do dùng Redis:** mọi instance dùng chung một bộ đếm, và dữ liệu không mất khi restart.
 
-Code đã implement/test: ✅ `06-lab-complete/app/cost_guard.py`, đạt tiêu chí Cost guard (402) trong Part 6
+Part 6 triển khai ngân sách theo ngày qua `DAILY_BUDGET_USD`, một cấu hình được chấp nhận trong hợp đồng Part 6. `check_production_ready.py` xác nhận `/ask` trả HTTP 402 khi vượt ngân sách cấu hình.
 
 ## Part 5: Scaling & Reliability
 
@@ -207,7 +275,16 @@ Code đã implement/test: ✅ `06-lab-complete/app/cost_guard.py`, đạt tiêu 
   - Trả 503 khi `_is_ready=False`, tức là lúc đang khởi động hoặc đang shutdown. Khi đó load balancer không gửi request vào instance này.
   - Khi đã sẵn sàng, endpoint trả thêm `in_flight_requests`.
 - Bản production có thêm việc ping Redis trong `/ready`. Nếu Redis không trả lời thì `/ready` trả 503.
-- Output test `curl /health` và `/ready`: ⏳ CHƯA CHẠY
+- Kết quả chạy `PORT=18754 python3 app.py` trong `05-scaling-reliability/develop`:
+
+  ```text
+  GET /health → 200
+  {"status":"ok","uptime_seconds":0.3,"version":"1.0.0","environment":"development","timestamp":"2026-11-26T16:19:31.413309+00:00","checks":{"memory":{"status":"ok","used_percent":84.9}}}
+  GET /ready → 200
+  {"ready":true,"in_flight_requests":1}
+  ```
+
+  Bộ đếm bao gồm chính request `/ready`.
 
 ### Exercise 5.2: Graceful shutdown
 - **Cách hoạt động:**
@@ -216,7 +293,7 @@ Code đã implement/test: ✅ `06-lab-complete/app/cost_guard.py`, đạt tiêu 
   - Uvicorn được chạy với `timeout_graceful_shutdown=30`.
 - **Lỗi thấy khi đọc code:** vòng chờ dùng `time.sleep(1)` bên trong hàm async. Lệnh này chặn event loop, nên request đang chạy không tiến lên được trong lúc chờ.
 - **Cách đúng:** dùng `await asyncio.sleep(1)`.
-- Test `kill -TERM <pid>` khi đang có request: ⏳ CHƯA CHẠY
+- Gửi SIGTERM sau 0,5 giây kể từ lúc bắt đầu gọi `POST /ask?question=docker`. Uvicorn ghi `Shutting down`, request hoàn thành với **HTTP 200 sau 3,03 giây**, sau đó log `Graceful shutdown initiated`, `Shutdown complete` và process thoát với **exit code 0**.
 
 ### Exercise 5.3: Stateless design (`05-scaling-reliability/production/app.py`)
 - **State nằm trong Redis, không nằm trong RAM của process:**
@@ -254,16 +331,36 @@ Code đã implement/test: ✅ `06-lab-complete/app/cost_guard.py`, đạt tiêu 
   - Lỗi 3, chạy lệnh trong CODE_LAB `curl http://localhost/ask` thì nhận `Failed to connect to localhost port 80`.
     **Nguyên nhân:** nginx map ra cổng **8080**, và app chỉ có `POST /chat`, không có `/ask`.
     **Lệnh đúng:** `curl -X POST http://localhost:8080/chat -H "Content-Type: application/json" -d '{"question":"Request 1"}'`
-- Output 10 request (`served_by` luân phiên giữa các instance): ⏳ CHƯA CHẠY
+- Chạy lại stack với 3 agent và Nginx ở cổng 18054. Cả 10 request `POST /chat` trả 200, với `served_by` luân phiên:
+
+  ```text
+  instance-bb8dfe → instance-a5fdc9 → instance-d2784f
+  instance-bb8dfe → instance-a5fdc9 → instance-d2784f
+  instance-bb8dfe → instance-a5fdc9 → instance-d2784f
+  instance-bb8dfe
+  ```
 
 ### Exercise 5.5: Test stateless
 - Lệnh chạy: `python3 test_stateless.py` (gọi `http://localhost:8080`).
 - Script tạo session, gửi 5 request liên tiếp, rồi xem `served_by` và history.
 - Kết quả cần thấy: có nhiều instance khác nhau trả lời, nhưng history vẫn đủ message.
-- Output: ⏳ CHƯA CHẠY THÀNH CÔNG. Lần chạy đầu bị lỗi 502, chưa chạy lại.
+- Chạy lại `test_stateless.py` với URL tạm `http://127.0.0.1:18054`. Năm lượt hỏi đáp đi qua 3 instance, Redis giữ đủ 10 tin nhắn.
+
+  ```text
+  Total requests: 5
+  Instances used: {'instance-d2784f', 'instance-bb8dfe', 'instance-a5fdc9'}
+  ✅ All requests served despite different instances!
+  Total messages: 10
+  ✅ Session history preserved across all instances via Redis!
+  ```
 
 ## Part 6: Output `check_production_ready.py`
-Lệnh: `cd 06-lab-complete && python check_production_ready.py` (chạy đầy đủ, có Docker).
+Chạy đầy đủ với Docker và kiểm tra URL public:
+
+```bash
+cd 06-lab-complete
+python3 check_production_ready.py --public-url https://k5-l3b-day14-dominhthanh-2a202603793-deployment-production.up.railway.app
+```
 
 ```
   📋 Checklist Deliverable
@@ -280,12 +377,12 @@ Lệnh: `cd 06-lab-complete && python check_production_ready.py` (chạy đầy 
      ✅ Graceful shutdown
      ✅ Public URL ready (Railway / Render config)
 ----------------------------------------------------------------
-  Result: 12/12 tiêu chí đạt · 43/43 checks passed
+  Result: 12/12 tiêu chí đạt · 44/44 checks passed
   🎉 PASS 12/12 — PRODUCTION READY! Deploy nào!
 ================================================================
 ```
 
-Số liệu đáng chú ý: image 206 MB (multi-stage `python:3.11-slim`, user không phải root); `docker stop` thoát với exit code 0 sau 0.5s.
+Số liệu đáng chú ý: image 206 MB (multi-stage `python:3.11-slim`, user không phải root); `docker stop` thoát với exit code 0 sau 0,9 giây trong lần xác minh cuối.
 
 ## AI log
 - Dùng Claude Code để chẩn đoán lỗi (chỉ tìm nguyên nhân, không sửa code), gồm:
@@ -296,3 +393,4 @@ Số liệu đáng chú ý: image 206 MB (multi-stage `python:3.11-slim`, user k
   - endpoint JWT sai (`/token` thay vì `/auth/token`).
 - Part 6: theo yêu cầu, dùng Claude Code để viết các TODO trong `06-lab-complete` (config, auth, rate limiter, cost guard, main, Dockerfile, compose, deploy config), rồi tự chạy `check_production_ready.py` để xác nhận.
 - Dùng Claude Code để đọc code và giải thích `WORKDIR`, API key auth, JWT, rate limiter và cost guard.
+- Dùng Codex để đối chiếu rubric, chạy lại các bài test local, thu thập số đo, cấu hình Railway và Redis, chạy các test CP6 rồi điền kết quả vào bài nộp. Kết quả trong báo cáo lấy từ HTTP, Docker, Prometheus, Jaeger và các file JSON/CSV. Học viên cần tự xem lại các kết quả trước khi nộp.
